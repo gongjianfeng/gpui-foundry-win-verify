@@ -53,7 +53,7 @@ pub const WINDOW_TITLE: &str = app_core::APP_ID;
 /// Launches the single application window.
 ///
 /// In standard/full, a launch first asks [`crate::instance`] for the
-/// single-instance socket: when another instance already owns it, the
+/// single-instance endpoint: when another instance already owns it, the
 /// arguments are forwarded there and this process exits without opening a
 /// window. The primary instance starts the window and applies its own
 /// `app://` arguments plus every URL forwarded by later launches.

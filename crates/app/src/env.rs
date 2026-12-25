@@ -12,7 +12,7 @@
 //!   stdout, so `gpui_kit::driver` replies stay clean.
 //!
 //! `APP_DATA_DIR` lives in [`app_core::paths`]; `APP_INSTANCE_SOCKET`
-//! (standard/full single-instance socket) lives in
+//! (standard/full single-instance endpoint) lives in
 //! [`app_core::paths::AppPaths::instance_socket`]. This module never imports
 //! its sibling app modules; `app.rs` wires it in.
 

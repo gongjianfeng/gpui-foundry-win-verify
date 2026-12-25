@@ -15,7 +15,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use app_core::single_instance::{Acquire, ServerHandle, SingleInstance};
@@ -112,25 +112,38 @@ fn forward(path: &Path, args: &[String]) -> Acquire {
     SingleInstance::acquire(path, args).unwrap()
 }
 
-/// Sends one raw line on a bare connection and reads the single-line reply.
+/// Sends one raw payload on a bare connection and reads the single-line reply.
+///
+/// The payload is written in chunks and write errors are ignored: the server
+/// stops reading at the byte cap and closes the connection, so the tail of an
+/// oversized request can fail with a broken pipe while the error reply is
+/// still readable.
 #[cfg(unix)]
 fn raw_request(path: &Path, line: &[u8]) -> Value {
     let mut stream = UnixStream::connect(path).unwrap();
-    stream.write_all(line).unwrap();
+    stream.set_read_timeout(Some(WAIT)).unwrap();
+    stream.set_write_timeout(Some(WAIT)).unwrap();
+    for chunk in line.chunks(4096) {
+        if stream.write_all(chunk).is_err() {
+            break;
+        }
+    }
     let mut reply = String::new();
     stream.read_to_string(&mut reply).unwrap();
     serde_json::from_str(reply.trim()).unwrap()
 }
 
-/// Sends one raw line on a bare pipe connection and polls for the reply with a
-/// bounded deadline (Windows streams have no I/O timeout).
+/// Sends one raw payload on a bare pipe connection and polls for the reply
+/// with a bounded deadline (Windows streams have no I/O timeout).
+///
+/// Like the Unix helper, write errors are ignored so an oversized request
+/// whose tail is cut off still gets its error reply read.
 #[cfg(windows)]
 fn raw_request(path: &Path, line: &[u8]) -> Value {
     use interprocess::{
         ConnectWaitMode,
         os::windows::named_pipe::{DuplexPipeStream, pipe_mode},
     };
-    use std::time::Instant;
 
     let stream = DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path_with_wait_mode(
         path,
@@ -138,8 +151,12 @@ fn raw_request(path: &Path, line: &[u8]) -> Value {
     )
     .unwrap();
     let mut writer = &stream;
-    writer.write_all(line).unwrap();
-    writer.flush().unwrap();
+    for chunk in line.chunks(4096) {
+        if writer.write_all(chunk).is_err() {
+            break;
+        }
+    }
+    let _ = writer.flush();
     stream.set_nonblocking(true).unwrap();
 
     let deadline = Instant::now() + WAIT;
@@ -160,10 +177,72 @@ fn raw_request(path: &Path, line: &[u8]) -> Value {
                 assert!(Instant::now() < deadline, "timed out waiting for a reply");
                 thread::sleep(Duration::from_millis(5));
             }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(error) => panic!("read failed: {error}"),
         }
     }
     serde_json::from_slice(&reply).unwrap()
+}
+
+/// Opens a connection that sends nothing and waits for the primary to cut it
+/// off, returning how long the primary took.
+#[cfg(unix)]
+fn wait_for_silent_client_cut_off(path: &Path, bound: Duration) -> Duration {
+    let mut stream = UnixStream::connect(path).unwrap();
+    stream.set_read_timeout(Some(bound)).unwrap();
+    let started = Instant::now();
+    let mut byte = [0u8; 1];
+    match stream.read(&mut byte) {
+        Ok(0) => started.elapsed(),
+        Ok(_) => panic!("the primary must not send data to a silent client"),
+        Err(error) => panic!("silent client was not cut off within {bound:?}: {error}"),
+    }
+}
+
+/// Windows counterpart of the Unix helper: polls the non-blocking pipe until
+/// the primary closes it (a broken pipe surfaces as an error) or `bound`
+/// elapses.
+#[cfg(windows)]
+fn wait_for_silent_client_cut_off(path: &Path, bound: Duration) -> Duration {
+    use interprocess::{
+        ConnectWaitMode,
+        os::windows::named_pipe::{DuplexPipeStream, pipe_mode},
+    };
+
+    let stream = DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path_with_wait_mode(
+        path,
+        ConnectWaitMode::Timeout(WAIT),
+    )
+    .unwrap();
+    stream.set_nonblocking(true).unwrap();
+    let started = Instant::now();
+    let deadline = started + bound;
+    let mut reader = &stream;
+    let mut byte = [0u8; 1];
+    loop {
+        match reader.read(&mut byte) {
+            Ok(0) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "silent client was not cut off within {bound:?}"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+            Ok(_) => panic!("the primary must not send data to a silent client"),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    || error.raw_os_error() == Some(232) =>
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "silent client was not cut off within {bound:?}"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return started.elapsed(),
+        }
+    }
 }
 
 #[test]
@@ -342,6 +421,63 @@ fn malformed_requests_are_rejected_without_killing_the_listener() {
     assert_eq!(
         received.recv_timeout(WAIT).unwrap(),
         vec!["app://note/9".to_owned()]
+    );
+    drop(handle);
+}
+
+#[test]
+fn silent_client_is_cut_off_and_the_primary_keeps_serving() {
+    let endpoint = Endpoint::new("si-silent");
+    let socket = endpoint.path();
+    let (handle, received) = start_primary(socket, &[]);
+
+    // The protocol timeout is 2 s; allow margin for scheduling on CI runners.
+    let bound = Duration::from_millis(4500);
+    let cut_off_after = wait_for_silent_client_cut_off(socket, bound);
+    assert!(
+        cut_off_after <= bound,
+        "silent client cut off after {cut_off_after:?}, expected within {bound:?}"
+    );
+
+    let started = Instant::now();
+    assert!(matches!(
+        forward(socket, &["app://note/11".to_owned()]),
+        Acquire::Forwarded
+    ));
+    let forward_elapsed = started.elapsed();
+    assert!(
+        forward_elapsed < Duration::from_secs(3),
+        "forward after the silent client took {forward_elapsed:?}"
+    );
+    assert_eq!(
+        received.recv_timeout(WAIT).unwrap(),
+        vec!["app://note/11".to_owned()]
+    );
+    drop(handle);
+}
+
+#[test]
+fn oversized_request_gets_an_error_and_the_listener_keeps_serving() {
+    let endpoint = Endpoint::new("si-oversize");
+    let socket = endpoint.path();
+    let (handle, received) = start_primary(socket, &[]);
+
+    let oversized = vec![b'x'; app_core::single_instance::MAX_MESSAGE_BYTES + 4096];
+    let reply = raw_request(socket, &oversized);
+    assert_eq!(reply["ok"], false);
+    let error = reply["error"].as_str().unwrap();
+    assert!(
+        error.contains(&app_core::single_instance::MAX_MESSAGE_BYTES.to_string()),
+        "unexpected error: {error}"
+    );
+
+    assert!(matches!(
+        forward(socket, &["app://note/12".to_owned()]),
+        Acquire::Forwarded
+    ));
+    assert_eq!(
+        received.recv_timeout(WAIT).unwrap(),
+        vec!["app://note/12".to_owned()]
     );
     drop(handle);
 }

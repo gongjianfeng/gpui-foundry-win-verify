@@ -7,7 +7,7 @@
 //! [`crate::app`] drains to apply `app://` URLs to the running window.
 //!
 //! [`Inbox`] is a tiny single-consumer async queue whose [`InboxSender`] is
-//! `Send`: pushing from the socket thread stores the message and wakes the
+//! `Send`: pushing from the listener thread stores the message and wakes the
 //! foreground task's waker, so the GPUI run loop is woken on the main thread.
 
 use std::{
@@ -26,11 +26,11 @@ use app_core::{
 
 /// Outcome of the single-instance check at start-up.
 pub enum Startup {
-    /// Another instance owns the socket and received our arguments; exit now.
+    /// Another instance owns the endpoint and received our arguments; exit now.
     Forwarded,
     /// This process is the primary instance.
     Primary {
-        /// Keeps the socket listener alive; `None` when hand-off could not
+        /// Keeps the endpoint listener alive; `None` when hand-off could not
         /// start and the app runs as a plain single window.
         server: Option<ServerHandle>,
         /// Human-readable reason when `server` is `None`.
@@ -38,16 +38,16 @@ pub enum Startup {
     },
 }
 
-/// Tries to claim the single-instance socket for `paths` (standard/full).
+/// Tries to claim the single-instance endpoint for `paths` (standard/full).
 ///
-/// Uses [`AppPaths::instance_socket`] to find the socket path.
+/// Uses [`AppPaths::instance_socket`] to find the endpoint path.
 #[must_use]
 pub fn claim(paths: &AppPaths, args: &[String], inbox: &Inbox) -> Startup {
     let socket = paths.instance_socket(app_core::APP_ID);
     claim_with_socket(&socket, args, inbox)
 }
 
-/// [`claim`] with an explicit socket path, so tests do not depend on
+/// [`claim`] with an explicit endpoint path, so tests do not depend on
 /// environment variables.
 #[must_use]
 pub fn claim_with_socket(socket: &Path, args: &[String], inbox: &Inbox) -> Startup {
@@ -85,7 +85,7 @@ pub struct Inbox {
     state: Arc<Mutex<InboxState>>,
 }
 
-/// `Send` handle used by the socket thread to post forwarded arguments.
+/// `Send` handle used by the listener thread to post forwarded arguments.
 #[derive(Clone)]
 pub struct InboxSender {
     state: Arc<Mutex<InboxState>>,

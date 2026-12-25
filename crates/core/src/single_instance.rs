@@ -40,7 +40,7 @@ use std::{
     time::Duration,
 };
 
-/// Largest request or response line accepted on the socket, in bytes.
+/// Largest request or response line accepted on the endpoint, in bytes.
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -49,26 +49,27 @@ const CONNECT_ATTEMPTS: usize = 3;
 const CONNECT_RETRY_DELAY: Duration = Duration::from_millis(10);
 const MAX_ACQUIRE_ATTEMPTS: usize = 5;
 
-/// Error while acquiring, serving or forwarding to the single-instance socket.
+/// Error while acquiring, serving or forwarding to the single-instance
+/// endpoint.
 #[derive(Debug)]
 pub enum InstanceError {
-    /// The socket's parent directory could not be created.
+    /// The endpoint's parent directory could not be created.
     CreateDir {
         /// Directory that could not be created.
         path: PathBuf,
         /// Underlying error.
         source: io::Error,
     },
-    /// The listening socket could not be bound.
+    /// The listening endpoint could not be bound.
     Bind {
-        /// Socket path.
+        /// Endpoint path.
         path: PathBuf,
         /// Underlying error.
         source: io::Error,
     },
     /// Connecting to an existing instance failed.
     Connect {
-        /// Socket path.
+        /// Endpoint path.
         path: PathBuf,
         /// Underlying error.
         source: io::Error,
@@ -77,26 +78,26 @@ pub enum InstanceError {
     Io {
         /// Operation that failed.
         op: &'static str,
-        /// Socket path.
+        /// Endpoint path.
         path: PathBuf,
         /// Underlying error.
         source: io::Error,
     },
     /// The peer sent an invalid message or rejected the forwarded arguments.
     Protocol {
-        /// Socket path.
+        /// Endpoint path.
         path: PathBuf,
         /// What went wrong.
         message: String,
     },
-    /// Another launch kept taking the socket; gave up after a few retries.
+    /// Another launch kept taking the endpoint; gave up after a few retries.
     Contended {
-        /// Socket path.
+        /// Endpoint path.
         path: PathBuf,
     },
     /// The background listener thread could not be spawned.
     Spawn {
-        /// Socket path.
+        /// Endpoint path.
         path: PathBuf,
         /// Underlying error.
         source: io::Error,
@@ -110,12 +111,12 @@ impl fmt::Display for InstanceError {
         match self {
             Self::CreateDir { path, source } => write!(
                 formatter,
-                "single-instance: could not create socket directory {}: {source}",
+                "single-instance: could not create endpoint directory {}: {source}",
                 path.display()
             ),
             Self::Bind { path, source } => write!(
                 formatter,
-                "single-instance: could not bind socket {}: {source}",
+                "single-instance: could not bind endpoint {}: {source}",
                 path.display()
             ),
             Self::Connect { path, source } => write!(
@@ -135,7 +136,7 @@ impl fmt::Display for InstanceError {
             ),
             Self::Contended { path } => write!(
                 formatter,
-                "single-instance: socket {} stayed contended",
+                "single-instance: endpoint {} stayed contended",
                 path.display()
             ),
             Self::Spawn { path, source } => write!(
@@ -185,7 +186,7 @@ pub struct ServerHandle {
 }
 
 impl ServerHandle {
-    /// Returns the socket path this handle is serving.
+    /// Returns the endpoint path this handle is serving.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
@@ -254,7 +255,7 @@ impl SingleInstance {
     ///
     /// # Errors
     ///
-    /// Returns [`InstanceError`] when the socket directory cannot be
+    /// Returns [`InstanceError`] when the endpoint directory cannot be
     /// created, the endpoint cannot be bound (including an invalid named-pipe
     /// path on Windows), or an existing instance cannot be reached or rejects
     /// the request.
@@ -276,11 +277,11 @@ impl SingleInstance {
 
 /// Platform-neutral JSON-line protocol shared by every backend.
 mod protocol {
-    use std::{fmt, io, path::Path};
+    use std::{fmt, io, path::Path, thread};
 
     use serde::{Deserialize, Serialize};
 
-    use super::{InstanceError, MAX_MESSAGE_BYTES};
+    use super::{CONNECT_ATTEMPTS, CONNECT_RETRY_DELAY, InstanceError, MAX_MESSAGE_BYTES};
 
     #[derive(Debug, Serialize, Deserialize)]
     pub(super) struct Request {
@@ -294,11 +295,13 @@ mod protocol {
         pub(super) error: Option<String>,
     }
 
+    #[derive(Debug)]
     pub(super) enum ReadError {
         Io(io::Error),
         Protocol(String),
     }
 
+    #[derive(Debug)]
     pub(super) enum ForwardFailure {
         Connect(io::Error),
         Exchange { op: &'static str, source: io::Error },
@@ -326,7 +329,7 @@ mod protocol {
     }
 
     /// Internal encoding/decoding failure. The public [`InstanceError`] adds
-    /// the socket path at the outermost boundary.
+    /// the endpoint path at the outermost boundary.
     #[derive(Debug)]
     pub(super) enum MessageError {
         Encode(serde_json::Error),
@@ -394,6 +397,101 @@ mod protocol {
         write_line(writer, &line)
     }
 
+    /// Decodes one newline-terminated response line.
+    pub(super) fn parse_response(bytes: &[u8]) -> Result<Response, ReadError> {
+        let line = line_to_str(bytes)?;
+        serde_json::from_str::<Response>(line.trim_end_matches(['\r', '\n']))
+            .map_err(|error| ReadError::Protocol(format!("invalid response JSON: {error}")))
+    }
+
+    /// Turns a server-side read result into the reply to send: valid requests
+    /// run `on_message` and get `{"ok":true}`, protocol errors get
+    /// `{"ok":false,"error":...}` and I/O failures close the connection.
+    pub(super) fn respond<F: FnMut(Vec<String>)>(
+        result: Result<Vec<String>, ReadError>,
+        on_message: &mut F,
+    ) -> Option<Response> {
+        match result {
+            Ok(args) => {
+                on_message(args);
+                Some(Response {
+                    ok: true,
+                    error: None,
+                })
+            }
+            Err(ReadError::Io(_)) => None,
+            Err(ReadError::Protocol(message)) => Some(Response {
+                ok: false,
+                error: Some(message),
+            }),
+        }
+    }
+
+    /// Maps the primary's reply to the forwarding outcome.
+    pub(super) fn finish_forward(
+        result: Result<Response, ReadError>,
+    ) -> Result<(), ForwardFailure> {
+        match result {
+            Ok(response) if response.ok => Ok(()),
+            Ok(response) => {
+                Err(ForwardFailure::Protocol(response.error.unwrap_or_else(
+                    || "existing instance rejected the request".to_owned(),
+                )))
+            }
+            Err(ReadError::Io(source)) => Err(ForwardFailure::Exchange {
+                op: "read response",
+                source,
+            }),
+            Err(ReadError::Protocol(message)) => Err(ForwardFailure::Protocol(message)),
+        }
+    }
+
+    /// Retries a refused or missing endpoint a couple of times: a peer that
+    /// just claimed the endpoint may not be listening yet, and must not be
+    /// mistaken for a stale instance.
+    pub(super) fn forward_with_retry(
+        forward: fn(&Path, &[String]) -> Result<(), ForwardFailure>,
+        path: &Path,
+        args: &[String],
+    ) -> Result<(), ForwardFailure> {
+        let mut attempt = 1;
+        loop {
+            match forward(path, args) {
+                Ok(()) => return Ok(()),
+                Err(ForwardFailure::Connect(source))
+                    if attempt < CONNECT_ATTEMPTS
+                        && matches!(
+                            source.kind(),
+                            io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+                        ) =>
+                {
+                    attempt += 1;
+                    thread::sleep(CONNECT_RETRY_DELAY);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Reports whether the line being accumulated in `buffer` (whose last
+    /// chunk started at `start`) is complete.
+    ///
+    /// A newline within [`MAX_MESSAGE_BYTES`] truncates `buffer` at and
+    /// including the first newline, so a peer that sends two lines in one
+    /// chunk still gets the first one handled. An oversized line is left
+    /// intact so `line_to_str` reports the byte cap.
+    #[cfg(any(windows, test))]
+    pub(super) fn line_complete(buffer: &mut Vec<u8>, start: usize) -> bool {
+        if let Some(offset) = buffer[start..].iter().position(|&byte| byte == b'\n') {
+            let end = start + offset + 1;
+            if end <= MAX_MESSAGE_BYTES {
+                buffer.truncate(end);
+            }
+            return true;
+        }
+        buffer.len() > MAX_MESSAGE_BYTES
+    }
+
     #[cfg(test)]
     #[allow(clippy::unwrap_used)]
     mod tests {
@@ -452,6 +550,152 @@ mod protocol {
         }
 
         #[test]
+        fn parse_response_decodes_acks_and_rejects_bad_json() {
+            let ack = parse_response(b"{\"ok\":true}\n").unwrap();
+            assert!(ack.ok);
+            assert_eq!(ack.error, None);
+            let rejected = parse_response(b"{\"ok\":false,\"error\":\"nope\"}\r\n").unwrap();
+            assert!(!rejected.ok);
+            assert_eq!(rejected.error.as_deref(), Some("nope"));
+            assert!(matches!(
+                parse_response(b"not json\n"),
+                Err(ReadError::Protocol(message)) if message.contains("invalid response JSON")
+            ));
+            assert!(matches!(parse_response(b""), Err(ReadError::Protocol(_))));
+        }
+
+        #[test]
+        fn respond_acknowledges_requests_and_reports_protocol_errors() {
+            let mut received = Vec::new();
+            let ack = respond(Ok(vec!["app://note/1".to_owned()]), &mut |args| {
+                received.push(args);
+            })
+            .unwrap();
+            assert!(ack.ok);
+            assert_eq!(ack.error, None);
+            assert_eq!(received, vec![vec!["app://note/1".to_owned()]]);
+
+            let mut untouched = |_: Vec<String>| panic!("on_message must not run for errors");
+            assert!(
+                respond(Err(ReadError::Io(io::Error::other("boom"))), &mut untouched).is_none()
+            );
+            let rejected =
+                respond(Err(ReadError::Protocol("bad".to_owned())), &mut untouched).unwrap();
+            assert!(!rejected.ok);
+            assert_eq!(rejected.error.as_deref(), Some("bad"));
+        }
+
+        #[test]
+        fn finish_forward_maps_ack_rejection_and_io_errors() {
+            let ack = Response {
+                ok: true,
+                error: None,
+            };
+            assert!(finish_forward(Ok(ack)).is_ok());
+            let rejected = Response {
+                ok: false,
+                error: Some("no".to_owned()),
+            };
+            assert!(matches!(
+                finish_forward(Ok(rejected)),
+                Err(ForwardFailure::Protocol(message)) if message == "no"
+            ));
+            let silent = Response {
+                ok: false,
+                error: None,
+            };
+            assert!(matches!(
+                finish_forward(Ok(silent)),
+                Err(ForwardFailure::Protocol(message))
+                    if message == "existing instance rejected the request"
+            ));
+            assert!(matches!(
+                finish_forward(Err(ReadError::Io(io::Error::other("io")))),
+                Err(ForwardFailure::Exchange {
+                    op: "read response",
+                    ..
+                })
+            ));
+            assert!(matches!(
+                finish_forward(Err(ReadError::Protocol("p".to_owned()))),
+                Err(ForwardFailure::Protocol(message)) if message == "p"
+            ));
+        }
+
+        #[test]
+        fn forward_with_retry_retries_only_transient_connect_failures() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            static REFUSED: AtomicUsize = AtomicUsize::new(0);
+            fn refused(_path: &Path, _args: &[String]) -> Result<(), ForwardFailure> {
+                REFUSED.fetch_add(1, Ordering::SeqCst);
+                Err(ForwardFailure::Connect(io::Error::new(
+                    io::ErrorKind::ConnectionRefused,
+                    "refused",
+                )))
+            }
+            static RECOVERED: AtomicUsize = AtomicUsize::new(0);
+            fn recovered(_path: &Path, _args: &[String]) -> Result<(), ForwardFailure> {
+                if RECOVERED.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return Err(ForwardFailure::Connect(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "missing",
+                    )));
+                }
+                Ok(())
+            }
+            static REJECTED: AtomicUsize = AtomicUsize::new(0);
+            fn rejected(_path: &Path, _args: &[String]) -> Result<(), ForwardFailure> {
+                REJECTED.fetch_add(1, Ordering::SeqCst);
+                Err(ForwardFailure::Protocol("nope".to_owned()))
+            }
+
+            let error = forward_with_retry(refused, Path::new("p"), &[]).unwrap_err();
+            assert!(matches!(error, ForwardFailure::Connect(_)));
+            assert_eq!(REFUSED.load(Ordering::SeqCst), CONNECT_ATTEMPTS);
+
+            assert!(forward_with_retry(recovered, Path::new("p"), &[]).is_ok());
+            assert_eq!(RECOVERED.load(Ordering::SeqCst), 2);
+
+            let error = forward_with_retry(rejected, Path::new("p"), &[]).unwrap_err();
+            assert!(matches!(error, ForwardFailure::Protocol(message) if message == "nope"));
+            assert_eq!(REJECTED.load(Ordering::SeqCst), 1);
+        }
+
+        #[test]
+        fn line_complete_truncates_at_the_first_newline_within_the_cap() {
+            let mut two_lines = b"{\"args\":[]}\n{\"args\":[\"x\"]}\n".to_vec();
+            assert!(line_complete(&mut two_lines, 0));
+            assert_eq!(two_lines, b"{\"args\":[]}\n");
+
+            let mut partial = b"{\"args\":".to_vec();
+            assert!(!line_complete(&mut partial, 0));
+            let start = partial.len();
+            partial.extend_from_slice(b"[]}\n");
+            assert!(line_complete(&mut partial, start));
+            assert_eq!(partial, b"{\"args\":[]}\n");
+        }
+
+        #[test]
+        fn line_complete_keeps_oversized_lines_for_the_byte_cap() {
+            let mut exact = vec![b'x'; MAX_MESSAGE_BYTES - 1];
+            exact.push(b'\n');
+            assert!(line_complete(&mut exact, 0));
+            assert_eq!(exact.len(), MAX_MESSAGE_BYTES);
+
+            let mut past = vec![b'x'; MAX_MESSAGE_BYTES];
+            past.push(b'\n');
+            assert!(line_complete(&mut past, 0));
+            assert!(past.len() > MAX_MESSAGE_BYTES);
+
+            let mut unterminated = vec![b'x'; MAX_MESSAGE_BYTES];
+            assert!(!line_complete(&mut unterminated, 0));
+            unterminated.push(b'x');
+            assert!(line_complete(&mut unterminated, 0));
+            assert!(unterminated.len() > MAX_MESSAGE_BYTES);
+        }
+
+        #[test]
         fn responses_round_trip() {
             let ok = Response {
                 ok: true,
@@ -480,16 +724,15 @@ mod unix {
         io::{self, BufRead as _, BufReader, Read as _},
         os::unix::net::{UnixListener, UnixStream},
         path::{Path, PathBuf},
-        thread,
     };
 
     use super::protocol::{
-        ForwardFailure, ReadError, Response, decode_request, encode_request, line_to_str,
-        write_line, write_response,
+        ForwardFailure, ReadError, Response, decode_request, encode_request, finish_forward,
+        forward_with_retry, line_to_str, parse_response, respond, write_line, write_response,
     };
     use super::{
-        Acquire, CONNECT_ATTEMPTS, CONNECT_RETRY_DELAY, IO_TIMEOUT, InstanceError,
-        MAX_ACQUIRE_ATTEMPTS, MAX_MESSAGE_BYTES, ServerHandle, spawn_accept_loop,
+        Acquire, IO_TIMEOUT, InstanceError, MAX_ACQUIRE_ATTEMPTS, MAX_MESSAGE_BYTES, ServerHandle,
+        spawn_accept_loop,
     };
 
     /// Owns a bound listening socket until [`InstanceServer::start`] hands it
@@ -601,7 +844,7 @@ mod unix {
                         io::ErrorKind::AddrInUse | io::ErrorKind::AlreadyExists
                     ) =>
                 {
-                    match forward_with_retry(path, args) {
+                    match forward_with_retry(forward, path, args) {
                         Ok(()) => return Ok(Acquire::Forwarded),
                         Err(ForwardFailure::Connect(source))
                             if matches!(
@@ -658,9 +901,7 @@ mod unix {
 
     fn read_response(stream: &UnixStream) -> Result<Response, ReadError> {
         let bytes = read_line(stream).map_err(ReadError::Io)?;
-        let line = line_to_str(&bytes)?;
-        serde_json::from_str::<Response>(line.trim_end_matches(['\r', '\n']))
-            .map_err(|error| ReadError::Protocol(format!("invalid response JSON: {error}")))
+        parse_response(&bytes)
     }
 
     fn handle_connection<F: FnMut(Vec<String>)>(stream: &UnixStream, on_message: &mut F) {
@@ -670,19 +911,8 @@ mod unix {
         let _ = stream.set_nonblocking(false);
         let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
         let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-        let response = match read_request(stream) {
-            Ok(args) => {
-                on_message(args);
-                Response {
-                    ok: true,
-                    error: None,
-                }
-            }
-            Err(ReadError::Io(_)) => return,
-            Err(ReadError::Protocol(message)) => Response {
-                ok: false,
-                error: Some(message),
-            },
+        let Some(response) = respond(read_request(stream), on_message) else {
+            return;
         };
         let _ = write_response(stream, &response);
     }
@@ -707,42 +937,7 @@ mod unix {
             op: "write request",
             source,
         })?;
-        match read_response(&stream) {
-            Ok(response) if response.ok => Ok(()),
-            Ok(response) => {
-                Err(ForwardFailure::Protocol(response.error.unwrap_or_else(
-                    || "existing instance rejected the request".to_owned(),
-                )))
-            }
-            Err(ReadError::Io(source)) => Err(ForwardFailure::Exchange {
-                op: "read response",
-                source,
-            }),
-            Err(ReadError::Protocol(message)) => Err(ForwardFailure::Protocol(message)),
-        }
-    }
-
-    /// Retries a refused connect a couple of times: a peer that just called
-    /// `bind` may not have reached `listen` yet, and must not be mistaken for
-    /// a stale socket file.
-    fn forward_with_retry(path: &Path, args: &[String]) -> Result<(), ForwardFailure> {
-        let mut attempt = 1;
-        loop {
-            match forward(path, args) {
-                Ok(()) => return Ok(()),
-                Err(ForwardFailure::Connect(source))
-                    if attempt < CONNECT_ATTEMPTS
-                        && matches!(
-                            source.kind(),
-                            io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
-                        ) =>
-                {
-                    attempt += 1;
-                    thread::sleep(CONNECT_RETRY_DELAY);
-                }
-                Err(error) => return Err(error),
-            }
-        }
+        finish_forward(read_response(&stream))
     }
 }
 
@@ -782,12 +977,13 @@ mod windows {
     use widestring::U16CString;
 
     use super::protocol::{
-        ForwardFailure, ReadError, Response, decode_request, encode_request, line_to_str,
-        write_line, write_response,
+        ForwardFailure, ReadError, Response, decode_request, encode_request, finish_forward,
+        forward_with_retry, line_complete, line_to_str, parse_response, respond, write_line,
+        write_response,
     };
     use super::{
-        Acquire, CONNECT_ATTEMPTS, CONNECT_RETRY_DELAY, IDLE_POLL_INTERVAL, IO_TIMEOUT,
-        InstanceError, MAX_ACQUIRE_ATTEMPTS, MAX_MESSAGE_BYTES, ServerHandle, spawn_accept_loop,
+        Acquire, IDLE_POLL_INTERVAL, IO_TIMEOUT, InstanceError, MAX_ACQUIRE_ATTEMPTS, ServerHandle,
+        spawn_accept_loop,
     };
 
     /// Prefix of a local named-pipe path.
@@ -880,19 +1076,21 @@ mod windows {
                         path: path.to_path_buf(),
                     }));
                 }
-                Err(error) if is_pipe_in_use(&error) => match forward_with_retry(path, args) {
-                    Ok(()) => return Ok(Acquire::Forwarded),
-                    Err(ForwardFailure::Connect(source))
-                        if matches!(
-                            source.kind(),
-                            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                        ) =>
-                    {
-                        // No primary is listening any more (it exited or
-                        // crashed); retry creating the pipe.
+                Err(error) if is_pipe_in_use(&error) => {
+                    match forward_with_retry(forward, path, args) {
+                        Ok(()) => return Ok(Acquire::Forwarded),
+                        Err(ForwardFailure::Connect(source))
+                            if matches!(
+                                source.kind(),
+                                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                            ) =>
+                        {
+                            // No primary is listening any more (it exited or
+                            // crashed); retry creating the pipe.
+                        }
+                        Err(failure) => return Err(failure.into_instance_error(path)),
                     }
-                    Err(failure) => return Err(failure.into_instance_error(path)),
-                },
+                }
                 Err(source) => {
                     return Err(InstanceError::Bind {
                         path: path.to_path_buf(),
@@ -956,19 +1154,8 @@ mod windows {
         // the read loop below never blocks past its deadline.
         let _ = stream.set_nonblocking(true);
         let deadline = Instant::now() + IO_TIMEOUT;
-        let response = match read_request(stream, deadline) {
-            Ok(args) => {
-                on_message(args);
-                Response {
-                    ok: true,
-                    error: None,
-                }
-            }
-            Err(ReadError::Io(_)) => return,
-            Err(ReadError::Protocol(message)) => Response {
-                ok: false,
-                error: Some(message),
-            },
+        let Some(response) = respond(read_request(stream, deadline), on_message) else {
+            return;
         };
         // The response is tiny and fits the default pipe buffer; block until
         // it is sent instead of polling.
@@ -990,9 +1177,7 @@ mod windows {
         deadline: Instant,
     ) -> Result<Response, ReadError> {
         let bytes = read_line_until(stream, deadline)?;
-        let line = line_to_str(&bytes)?;
-        serde_json::from_str::<Response>(line.trim_end_matches(['\r', '\n']))
-            .map_err(|error| ReadError::Protocol(format!("invalid response JSON: {error}")))
+        parse_response(&bytes)
     }
 
     /// Polls a non-blocking stream until one line (or an oversized message) is
@@ -1009,8 +1194,9 @@ mod windows {
             match reader.read(&mut chunk) {
                 Ok(0) => wait_for_data(deadline)?,
                 Ok(count) => {
+                    let start = buffer.len();
                     buffer.extend_from_slice(&chunk[..count]);
-                    if buffer.ends_with(b"\n") || buffer.len() > MAX_MESSAGE_BYTES {
+                    if line_complete(&mut buffer, start) {
                         return Ok(buffer);
                     }
                 }
@@ -1051,42 +1237,7 @@ mod windows {
                 source,
             })?;
         let deadline = Instant::now() + IO_TIMEOUT;
-        match read_response(&stream, deadline) {
-            Ok(response) if response.ok => Ok(()),
-            Ok(response) => {
-                Err(ForwardFailure::Protocol(response.error.unwrap_or_else(
-                    || "existing instance rejected the request".to_owned(),
-                )))
-            }
-            Err(ReadError::Io(source)) => Err(ForwardFailure::Exchange {
-                op: "read response",
-                source,
-            }),
-            Err(ReadError::Protocol(message)) => Err(ForwardFailure::Protocol(message)),
-        }
-    }
-
-    /// Retries a not-found connect a couple of times: a primary that just
-    /// created the pipe may not have started accepting yet, and must not be
-    /// mistaken for a crashed primary.
-    fn forward_with_retry(path: &Path, args: &[String]) -> Result<(), ForwardFailure> {
-        let mut attempt = 1;
-        loop {
-            match forward(path, args) {
-                Ok(()) => return Ok(()),
-                Err(ForwardFailure::Connect(source))
-                    if attempt < CONNECT_ATTEMPTS
-                        && matches!(
-                            source.kind(),
-                            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                        ) =>
-                {
-                    attempt += 1;
-                    thread::sleep(CONNECT_RETRY_DELAY);
-                }
-                Err(error) => return Err(error),
-            }
-        }
+        finish_forward(read_response(&stream, deadline))
     }
 }
 

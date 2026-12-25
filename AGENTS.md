@@ -176,7 +176,7 @@ macOS) and never replace `mise run screens` approval; see
 | `lefthook.yml` | pre-commit (fmt + gitleaks), commit-msg (conventional commits), pre-push (nextest `prepush`). |
 | `tools/check-commit-msg.sh` | Conventional Commits subject check used by the commit-msg hook. |
 
-| `docs/adr/` | Architecture decisions (0001 build on gpui-kit, 0002 headless core + test layout, 0003 agent feedback loop). |
+| `docs/adr/` | Architecture decisions (0001 build on gpui-kit, 0002 headless core + test layout, 0003 agent feedback loop, 0004 Windows support). |
 | `docs/features.md` | Preset comparison, module inventory, features, commands and environment hooks. |
 | `docs/lessons.md` | GPUI pitfalls and workarounds. |
 | `.github/renovate.json` | Weekly Monday gpui-kit upgrade PR with release notes excerpt and checklist. |
@@ -232,16 +232,20 @@ harmless in a generated project.
   arrays — no globs, and a typo fails silently, so the template self-check
   asserts the generated file tree for each preset. The expected trees live in
   `tools/templates-expected/<preset>.txt`; update them together with
-  `cargo-generate.toml` when files move between presets (currently 59, 81 and
-  90 files for minimal, standard and full).
+  `cargo-generate.toml` when files move between presets (currently 60, 82 and
+  91 files for minimal, standard and full).
 - `.gitattributes` ships in every preset (`* text=auto eol=lf`, `*.sh text
   eol=lf`, `*.png binary`) and contains no Liquid. It keeps the repository,
   generated projects and Windows checkouts at LF so `cargo fmt --check` and
   `taplo fmt --check` pass on Windows; without it Windows CI fails on CRLF.
   The expected trees include it.
 - Single-file preset differences use Liquid content conditionals (an `if`
-  block checking `preset`) in `Cargo.toml` and `mise.toml`. Never branch file
-  names on Liquid. In `mise.toml` the tag lines are prefixed with `#` so the
+  block checking `preset`) in `Cargo.toml`, `crates/core/Cargo.toml`,
+  `Cargo.lock` and `mise.toml`. Never branch file names on Liquid. The
+  standard/full-only Windows packages (`interprocess`, `widestring`) live in
+  `crates/core/Cargo.toml`, and their `Cargo.lock` entries are wrapped in the
+  same preset conditional so minimal's `--locked` builds stay valid. In
+  `mise.toml` the tag lines are prefixed with `#` so the
   template repository's own `mise.toml` is valid TOML (`mise run
   templates-check` must work); the rendered project simply keeps empty `#`
   comment lines. In `.github/workflows/ci.yml`, GitHub Actions expressions are

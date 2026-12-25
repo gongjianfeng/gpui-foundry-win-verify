@@ -193,6 +193,10 @@ dependencies of standard/full only):
   `local_socket` connect ignores the wait mode), writes its request blocking,
   then polls the response non-blocking with a 2 s deadline. Drop closes the
   listener handle, which releases the pipe name.
+- Limitation: the client's request write is blocking and has no timeout; a
+  slow primary that does not drain a request larger than the pipe buffer
+  (~512 B) can hold that write past the 2 s deadline instead of degrading to
+  the warning-and-standalone-primary path. Normal hand-offs fit the buffer.
 - Differences from Unix: no socket file, a busy pipe can take up to 2 s to
   report `TimedOut`, pipe names are case-insensitive, and same-user sessions
   share one primary.
@@ -248,7 +252,8 @@ approval path.
   `tests/single_instance.rs` covers the hand-off protocol: second-launch
   forwarding and acknowledgement, stale-socket reclamation (Unix), pipe-name
   release when the primary drops (Windows), concurrent launches, malformed
-  requests and bind errors. The protocol unit tests live in `single_instance`
+  and oversized requests (64 KiB cap), the 2 s cut-off of a silent client and
+  bind errors. The protocol unit tests live in `single_instance`
   and run on every platform; platform-specific integration tests are marked
   `cfg(unix)` / `cfg(windows)` beside the shared ones in the same binary (Unix
   tests use a short `/tmp` path so they fit `SUN_LEN`; Windows tests use unique

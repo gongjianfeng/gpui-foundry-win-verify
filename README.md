@@ -48,7 +48,10 @@ release-please, cargo-dist and a macOS `.app` zip. See [Releasing](#releasing).
 
 > **Supported platforms:** macOS 15+ (Xcode Command Line Tools), Linux
 > (Ubuntu 24.04) and Windows 10/11 x64 (`x86_64-pc-windows-msvc`). All three
-> presets build, lint and test on each platform in CI; Windows ARM64 is not
+> presets are supported on every platform: a generated project builds, lints
+> and tests its preset on each platform in CI (in the template repository
+> itself, `test-macos` runs only the minimal preset, while `templates-matrix`
+> on Linux and `test-windows` cover all three); Windows ARM64 is not
 > supported. Approved screenshot baselines are rendered and compared only in
 > the Linux container; see [docs/features.md](docs/features.md#platforms) for
 > the per-platform matrix.

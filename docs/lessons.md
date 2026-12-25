@@ -286,6 +286,13 @@ the whole app run; in standard/full the delivery task owns it.
   LocalSystem and built-in administrators) and rejects remote clients. A
   cross-user refused connection degrades to a warning plus a
   standalone primary window; cross-user access itself is not exercised in CI.
+- **A slow primary can hold the Windows client's blocking write.** The client
+  writes its request with a blocking `write_all` + flush and only then polls
+  the response non-blocking (`interprocess` has no write timeout). If the
+  primary does not drain a request larger than the pipe buffer (~512 B), the
+  write can block past the 2 s deadline instead of degrading to the
+  warning-and-standalone-primary path. Normal hand-offs (small argument lists)
+  fit the buffer and are unaffected.
 - **mise on Windows.** Inline tasks (`app`, `check`, `quick`) run through
   `cmd /c`; nextest filters must use double quotes
   (`-E "not binary(screens)"`) because cmd does not treat single quotes as

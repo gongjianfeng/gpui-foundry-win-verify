@@ -27,7 +27,7 @@ All three presets are supported on macOS, Linux and Windows x64; see
 | Platform | CI jobs (generated / template) | Single-instance hand-off | Screenshot baselines | full release artifact |
 | --- | --- | --- | --- | --- |
 | macOS 15+ (Xcode CLT) | `test-macos` / `test-macos` | Unix domain socket | Linux container only (`screens` target skips on macOS) | `.app` zip (`macos-app.yml`, `macos-15`) |
-| Linux x86_64 / aarch64 (Ubuntu 24.04) | `test-linux` / `test-linux`, `templates-matrix` | Unix domain socket | Linux container (`screens-linux`, `mise run screens`) | `.tar.gz` + `.sha256` (`ubuntu-24.04`, `ubuntu-24.04-arm`) |
+| Linux x86_64 / aarch64 (Ubuntu 24.04) | `test-linux` / `test-linux`, `templates-matrix` | Unix domain socket | Linux container (`screens-linux`, `mise run screens`) | `.tar.xz` + `.sha256` (`ubuntu-24.04`, `ubuntu-24.04-arm`) |
 | Windows 10/11 x64 (`x86_64-pc-windows-msvc`) | `test-windows` / `test-windows` | Named pipe (`\\.\pipe\<app_id>-<16hex>`) | Linux container only (`screens` skipped; binary excluded from nextest) | `.zip` + `.zip.sha256` (`windows-2025`) |
 
 Windows ARM64, WSL as a CI target, native Windows screenshot rendering,
