@@ -51,6 +51,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install rustfmt and clippy
+        # mise installs the pinned Rust without these components.
+        run: rustup component add rustfmt clippy
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
@@ -118,6 +121,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install rustfmt and clippy
+        # mise installs the pinned Rust without these components.
+        run: rustup component add rustfmt clippy
       - name: Clippy
         run: mise exec -- cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Build
@@ -139,7 +145,7 @@ jobs:
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install rustfmt and clippy
-        # mise installs the pinned Rust on Windows without these components.
+        # mise installs the pinned Rust without these components.
         run: rustup component add rustfmt clippy
       - name: Clippy
         run: mise exec -- cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
