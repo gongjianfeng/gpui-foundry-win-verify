@@ -24,7 +24,18 @@ use serde_json::Value;
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 
+#[cfg(windows)]
+use interprocess::{
+    ConnectWaitMode,
+    os::windows::named_pipe::{DuplexPipeStream, pipe_mode},
+};
+
 const WAIT: Duration = Duration::from_secs(5);
+
+/// How long the Windows silent-client test keeps its silent connection open:
+/// past the 2 s protocol timeout with margin for CI scheduling.
+#[cfg(windows)]
+const SILENT_CLIENT_PAST_TIMEOUT: Duration = Duration::from_millis(2500);
 
 /// Isolated endpoint for one test: a short temp-dir socket on Unix, a unique
 /// pipe name on Windows.
@@ -140,11 +151,6 @@ fn raw_request(path: &Path, line: &[u8]) -> Value {
 /// whose tail is cut off still gets its error reply read.
 #[cfg(windows)]
 fn raw_request(path: &Path, line: &[u8]) -> Value {
-    use interprocess::{
-        ConnectWaitMode,
-        os::windows::named_pipe::{DuplexPipeStream, pipe_mode},
-    };
-
     let stream = DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path_with_wait_mode(
         path,
         ConnectWaitMode::Timeout(WAIT),
@@ -199,50 +205,21 @@ fn wait_for_silent_client_cut_off(path: &Path, bound: Duration) -> Duration {
     }
 }
 
-/// Windows counterpart of the Unix helper: polls the non-blocking pipe until
-/// the primary closes it (a broken pipe surfaces as an error) or `bound`
-/// elapses.
+/// Opens a connection that sends nothing and keeps it alive; the caller waits
+/// past the protocol timeout before checking that the primary recovered.
+///
+/// The primary cutting a silent client off cannot be observed as EOF on
+/// Windows: with `interprocess` both an idle non-blocking read and a closed
+/// pipe surface as `Ok(0)`. The silent-client test instead observes the
+/// cut-off through the primary's recovery: once the accept loop is released
+/// from the silent connection, a normal forward succeeds.
 #[cfg(windows)]
-fn wait_for_silent_client_cut_off(path: &Path, bound: Duration) -> Duration {
-    use interprocess::{
-        ConnectWaitMode,
-        os::windows::named_pipe::{DuplexPipeStream, pipe_mode},
-    };
-
-    let stream = DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path_with_wait_mode(
+fn open_silent_client(path: &Path) -> DuplexPipeStream<pipe_mode::Bytes> {
+    DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path_with_wait_mode(
         path,
         ConnectWaitMode::Timeout(WAIT),
     )
-    .unwrap();
-    stream.set_nonblocking(true).unwrap();
-    let started = Instant::now();
-    let deadline = started + bound;
-    let mut reader = &stream;
-    let mut byte = [0u8; 1];
-    loop {
-        match reader.read(&mut byte) {
-            Ok(0) => {
-                assert!(
-                    Instant::now() < deadline,
-                    "silent client was not cut off within {bound:?}"
-                );
-                thread::sleep(Duration::from_millis(5));
-            }
-            Ok(_) => panic!("the primary must not send data to a silent client"),
-            Err(error)
-                if error.kind() == std::io::ErrorKind::WouldBlock
-                    || error.raw_os_error() == Some(232) =>
-            {
-                assert!(
-                    Instant::now() < deadline,
-                    "silent client was not cut off within {bound:?}"
-                );
-                thread::sleep(Duration::from_millis(5));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return started.elapsed(),
-        }
-    }
+    .unwrap()
 }
 
 #[test]
@@ -432,12 +409,23 @@ fn silent_client_is_cut_off_and_the_primary_keeps_serving() {
     let (handle, received) = start_primary(socket, &[]);
 
     // The protocol timeout is 2 s; allow margin for scheduling on CI runners.
-    let bound = Duration::from_millis(4500);
-    let cut_off_after = wait_for_silent_client_cut_off(socket, bound);
-    assert!(
-        cut_off_after <= bound,
-        "silent client cut off after {cut_off_after:?}, expected within {bound:?}"
-    );
+    #[cfg(unix)]
+    {
+        let bound = Duration::from_millis(4500);
+        let cut_off_after = wait_for_silent_client_cut_off(socket, bound);
+        assert!(
+            cut_off_after <= bound,
+            "silent client cut off after {cut_off_after:?}, expected within {bound:?}"
+        );
+    }
+    #[cfg(windows)]
+    let _silent = {
+        // Keep the silent client connected past the protocol timeout, then
+        // let the forward below prove the accept loop was released from it.
+        let silent = open_silent_client(socket);
+        thread::sleep(SILENT_CLIENT_PAST_TIMEOUT);
+        silent
+    };
 
     let started = Instant::now();
     assert!(matches!(
