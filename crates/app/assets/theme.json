@@ -1,0 +1,20 @@
+{
+  "light": {
+    "background": "#ffffff",
+    "foreground": "#1a1a1a",
+    "accent": "#2563eb",
+    "accent_foreground": "#ffffff",
+    "muted": "#f3f4f6",
+    "muted_foreground": "#52525b",
+    "border": "#d4d4d8"
+  },
+  "dark": {
+    "background": "#18181b",
+    "foreground": "#fafafa",
+    "accent": "#60a5fa",
+    "accent_foreground": "#0b1220",
+    "muted": "#27272a",
+    "muted_foreground": "#d4d4d8",
+    "border": "#3f3f46"
+  }
+}

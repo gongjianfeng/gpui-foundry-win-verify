@@ -1,0 +1,29 @@
+[package]
+name = "gpui-foundry-win-verify-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Domain model, reversible edits and atomic file I/O; no UI dependencies."
+# One integration test binary (tests/it.rs); autodiscovery would link one per
+# file and inflate `target/` and link time.
+autotests = false
+
+[lib]
+name = "app_core"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+interprocess = "=2.4.11"
+widestring = "=1.2.1"
+
+[lints]
+workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it.rs"

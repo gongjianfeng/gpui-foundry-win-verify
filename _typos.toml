@@ -1,0 +1,13 @@
+[files]
+# License texts are canonical and not ours to reword.
+extend-exclude = ["Cargo.lock", "target", "LICENSE-APACHE", "LICENSE-MIT"]
+
+[default.extend-words]
+# Domain and tool names that are spelled intentionally.
+gpui = "gpui"
+gpui_kit = "gpui_kit"
+taplo = "taplo"
+
+[default.extend-identifiers]
+# `PNGs` is spelled intentionally; typos would split it into `PN` and `Gs`.
+"PNGs" = "PNGs"

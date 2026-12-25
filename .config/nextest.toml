@@ -1,0 +1,9 @@
+[profile.default]
+fail-fast = false
+
+# Used by the pre-push hook (standard+): skip slow tests such as the offscreen
+# `screens` target, while `mise run check` and CI (default profile) still run
+# everything.
+[profile.prepush]
+slow-timeout = { period = "120s", terminate-after = 2 }
+default-filter = "not binary(screens)"

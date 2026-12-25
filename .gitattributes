@@ -1,0 +1,6 @@
+# Keep text files LF on every platform so `cargo fmt --check` and
+# `taplo fmt --check` pass on Windows. PNG screenshot baselines are binary and
+# must never be newline-converted.
+* text=auto eol=lf
+*.sh text eol=lf
+*.png binary

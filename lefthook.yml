@@ -1,0 +1,25 @@
+# Git hooks (standard/full). Install once per clone with:
+#   mise exec -- lefthook install
+# Hooks are a local fast-feedback aid; CI runs the same checks without hooks.
+
+pre-commit:
+  parallel: true
+  commands:
+    fmt:
+      run: cargo fmt --all -- --check
+    gitleaks:
+      run: gitleaks dir --config .gitleaks.toml --no-banner --redact .
+
+commit-msg:
+  commands:
+    conventional:
+      # Validates the commit subject (first line) against Conventional Commits.
+      # See tools/check-commit-msg.sh for the accepted types and grammar.
+      run: tools/check-commit-msg.sh {1}
+
+pre-push:
+  commands:
+    nextest-prepush:
+      # The `prepush` profile skips slow tests such as the `screens` target;
+      # CI runs the full default profile.
+      run: cargo nextest run --workspace --locked --profile prepush

@@ -1,0 +1,33 @@
+name: Screens update
+
+# Manual workflow for macOS developers without Docker (and for anyone who
+# prefers a Linux runner): renders the screens on the same `ubuntu-24.04`
+# container image used by `mise run screens` and CI's `screens-linux` job,
+# approves every changed baseline (`./tools/screens.sh update`), and uploads
+# the result as the `approved-screens` artifact.
+#
+# Download the artifact, copy its PNG files over
+# `crates/app/tests/screens/linux/`, review every changed image by hand, then
+# commit them. Never approve without looking at the images.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  screens-update:
+    name: screens-update
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Approve screenshots in the Linux container
+        run: ./tools/screens.sh update
+      - name: Upload approved baselines
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: approved-screens
+          path: crates/app/tests/screens/linux/
+          if-no-files-found: error

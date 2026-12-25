@@ -1,0 +1,77 @@
+# Tool versions and tasks: the single source of truth for local runs and CI.
+# CI installs the same tools through jdx/mise-action, so versions never drift.
+
+[tools]
+rust = "1.100.1"
+cargo-nextest = "0.9.154"
+typos = "1.53.0"
+taplo = "0.10.0"
+#
+# Standard and full quality gates; lefthook also installs the Git hooks.
+cargo-deny = "0.22.3"
+"aqua:bnjbvr/cargo-machete" = "0.10.1"
+gitleaks = "8.30.1"
+lefthook = "2.3.3"
+sccache = "0.21.0"
+#
+#
+# Full-only release toolchain. `cargo-dist` installs the `dist` binary;
+# `cargo-about` is installed from its GitHub release assets.
+cargo-dist = "0.34.0"
+"github:EmbarkStudios/cargo-about" = "0.9.3"
+#
+
+[env]
+#
+# Standard/full wrap rustc with sccache (`mise install` provides it). This
+# lives in mise's [env] instead of `.cargo/config.toml` so the dist-generated
+# release workflow, which does not run through mise, builds without a wrapper.
+RUSTC_WRAPPER = "sccache"
+#
+
+[tasks.app]
+description = "Run the desktop application window"
+run = "cargo run -p gpui-foundry-win-verify-app"
+
+[tasks.screens]
+description = "Render screenshots in a Linux container (needs Docker, native arch; pass `update` to approve baselines)"
+run = "tools/screens.sh"
+shell = "bash -c"
+
+[tasks.shot]
+description = "Render deterministic PNG previews with gpui_kit::driver (local preview only; skips in CI or without a desktop session)"
+run = "tools/shot.sh"
+shell = "bash -c"
+
+[tasks.perf]
+description = "Measure startup and key/click latency with gpui_kit::driver (local only; skips in CI or without a desktop session)"
+run = "tools/perf.sh"
+shell = "bash -c"
+
+[tasks.check]
+description = "Full quality gate; mirrors the CI jobs"
+run = [
+  "cargo fmt --all -- --check",
+  "taplo fmt --check",
+  "typos",
+  #
+  "cargo machete",
+  "cargo deny check",
+  "gitleaks dir --config .gitleaks.toml --no-banner --redact .",
+  "lefthook validate",
+  #
+  #
+  "dist generate --check",
+  #
+  "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings",
+  'cargo nextest run --workspace --locked -E "not binary(screens)"',
+  "cargo build --workspace --locked",
+]
+
+[tasks.quick]
+description = "Fast subset: format check, clippy and tests"
+run = [
+  "cargo fmt --all -- --check",
+  "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings",
+  'cargo nextest run --workspace --locked -E "not binary(screens)"',
+]

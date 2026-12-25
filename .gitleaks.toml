@@ -1,0 +1,8 @@
+# gitleaks configuration (standard/full).
+# Extends the default rules and skips build output and VCS internals.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Generated build output and Git internals"
+paths = ['''(^|/)target/''', '''(^|/)\.git/''']

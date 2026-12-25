@@ -1,0 +1,52 @@
+[package]
+name = "gpui-foundry-win-verify-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Desktop shell for gpui-foundry-win-verify, built on gpui-kit."
+
+# cargo-dist reads this URL to identify the GitHub release repository.
+# Replace OWNER with your GitHub user or organization before releasing.
+repository = "https://github.com/OWNER/gpui-foundry-win-verify"
+
+autotests = false
+
+[lib]
+name = "app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "gpui-foundry-win-verify"
+path = "src/main.rs"
+
+[features]
+# Opt-in `gpui_kit::driver` for `mise run shot` / `mise run perf`. Off by
+# default; the driver only starts in debug builds with `GPUI_KIT_DRIVER` set.
+driver = ["gpui-kit/driver"]
+
+[dependencies]
+app_core = { workspace = true }
+gpui-kit = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+# Enable the GPUI test harness only for tests; production builds stay lean.
+gpui-kit = { version = "=1.1.0", features = ["test-support"] }
+# PNG encoding/decoding for the offscreen screenshot smoke test.
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it.rs"
+
+# Offscreen screenshot smoke: starts a real headless renderer on Linux and
+# prints a skip reason on macOS. Kept apart from `it` so interaction tests never
+# touch a real platform.
+[[test]]
+name = "screens"
+path = "tests/screens.rs"

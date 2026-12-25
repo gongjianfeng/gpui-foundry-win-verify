@@ -1,0 +1,35 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":semanticCommits"
+  ],
+  "timezone": "UTC",
+  "schedule": [
+    "* * * * 1"
+  ],
+  "prConcurrentLimit": 2,
+  "packageRules": [
+    {
+      "description": "Update the exact gpui-kit pin once a week on Monday (UTC) in one PR with the release notes excerpt and the upgrade checklist; never merge automatically.",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchPackageNames": [
+        "gpui-kit"
+      ],
+      "rangeStrategy": "replace",
+      "groupName": "gpui-kit",
+      "fetchChangeLogs": "pr",
+      "prBodyTemplate": "{{{header}}}{{{table}}}{{{warnings}}}{{{notes}}}{{{changelogs}}}{{{configDescription}}}{{{controls}}}{{{footer}}}",
+      "prBodyNotes": [
+        "## gpui-kit upgrade checklist\n\n- [ ] Read the release notes excerpt above for breaking changes and any new minimum Rust version.\n- [ ] Run `mise run check` (the same gate as CI).\n- [ ] Run `mise run screens` (Docker, native architecture) and review every changed PNG under `crates/app/tests/screens/linux/`; approve intended changes with `mise run screens -- update` and commit them by hand.\n- [ ] Record API breaks and workarounds in `docs/lessons.md` and keep `docs/upgrading.md` current.\n- [ ] Keep the exact pin (`gpui-kit = \"=x.y.z\"`) and the updated `Cargo.lock` in the same commit."
+      ],
+      "labels": [
+        "dependencies",
+        "gpui-kit"
+      ],
+      "automerge": false
+    }
+  ]
+}

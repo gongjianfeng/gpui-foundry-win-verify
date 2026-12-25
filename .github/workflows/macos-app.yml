@@ -1,0 +1,54 @@
+name: macOS app
+
+# Builds the macOS `.app` bundle and zip on a `macos-15` runner and uploads
+# them to the draft GitHub Release created by release-please.
+#
+# This stays a separate workflow (and job) on purpose: cargo-dist has no macOS
+# `.app` bundle packaging support, so it cannot be merged into the
+# dist-generated `.github/workflows/release.yml` (which `dist generate` owns
+# and which must stay untouched). It is dispatched by release-please.yml with
+# the release tag because GITHUB_TOKEN-created tags/releases do not trigger
+# `push` or `release` workflows.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build (for example v0.1.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  macos-app:
+    name: macos-app (.app zip)
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: write # upload the zip to the GitHub Release
+      id-token: write # Sigstore OIDC token for the attestation
+      attestations: write # write GitHub Artifact Attestations
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build .app bundle and zip
+        env:
+          TAG: ${{ inputs.tag }}
+        run: tools/bundle/macos-release.sh --version "${TAG#v}"
+      - name: Attest the .app zip
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/macos/*.zip
+      - name: Upload .app zip to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          ls -l dist/macos
+          gh release upload "$TAG" dist/macos/*.zip dist/macos/*.sha256 --clobber

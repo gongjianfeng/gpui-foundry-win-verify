@@ -1,0 +1,70 @@
+name: Release please
+
+# release-please turns conventional commits into version PRs, then creates a
+# draft GitHub Release and tag (vX.Y.Z). GitHub does not trigger other
+# workflows from events created with GITHUB_TOKEN (tag pushes and releases),
+# so the release workflows are dispatched here with `gh workflow run`
+# (workflow_dispatch is exempt from that rule).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-please-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # This file is a template: it ships inside full-preset projects, and also sits
+  # in the template repository itself. The template root is not buildable
+  # (Liquid tags) and has no release history of its own, so every real job is
+  # gated on "cargo-generate.toml is absent". In the template repository only
+  # preflight runs and release-please is skipped; the template's own checks
+  # live in templates.yml.
+  preflight:
+    name: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      generated: ${{ steps.detect.outputs.generated }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: detect
+        name: Detect generated project
+        shell: bash
+        run: |
+          if [ -f cargo-generate.toml ]; then
+            echo "::notice::Template repository detected; release-please is skipped here. Run templates.yml for the template self-check."
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  release-please:
+    name: release-please
+    needs: preflight
+    if: needs.preflight.outputs.generated == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the draft release and its tag
+      pull-requests: write # open and update the release PR
+      actions: write # dispatch release.yml and macos-app.yml
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+      - name: Dispatch release workflows
+        if: ${{ steps.release.outputs.release_created == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.release.outputs.tag_name }}
+        run: |
+          gh workflow run release.yml --ref "$TAG" -f "tag=$TAG"
+          gh workflow run macos-app.yml --ref "$TAG" -f "tag=$TAG"
